@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Robot Voice Control</title>
+<style>
+body{font-family:sans-serif;max-width:420px;margin:auto;padding:16px;text-align:center}
+button{width:100%;font-size:1.4rem;padding:18px;margin:8px 0;border:0;border-radius:12px;background:#1d4ed8;color:#fff}
+#stop{background:#b91c1c}
+</style>
+</head>
+<body>
+<h2>Robot Voice Control</h2>
+<button id="connect">1. Connect robot</button>
+<button id="talk">2. Start listening</button>
+<button id="stop">STOP</button>
+<p id="status">Not connected</p>
+<script>
+const $ = id => document.getElementById(id);
+const say = text => $('status').textContent = text;
+// Direction values used by the Dabble gamepad
+const DIR = { stop: 0, forward: 1, back: 2, left: 4, right: 8 };
+const TIME = { forward: 2000, back: 2000, left: 800, right: 800 }; // milliseconds
+let ch = null, timer = null, queue = Promise.resolve();
+
+function send(dir) {
+  if (!ch) return;
+  const frame = new Uint8Array([0xFF, 0x01, 0x01, 0x01, 0x02, 0x00, dir, 0x00]);
+  queue = queue.then(() => ch.writeValueWithoutResponse(frame))
+               .catch(e => say('Send failed: ' + e.message));
+}
+
+function run(word) {
+  clearTimeout(timer);
+  send(DIR[word]);
+  if (TIME[word]) timer = setTimeout(() => send(DIR.stop), TIME[word]);
+}
+
+$('connect').onclick = async () => {
+  if (!navigator.bluetooth) return say('Open this page in Chrome on Android');
+  try {
+    const device = await navigator.bluetooth.requestDevice({
+      acceptAllDevices: true, optionalServices: [0xFFE0] });
+    device.addEventListener('gattserverdisconnected', () => { ch = null; say('Disconnected'); });
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(0xFFE0);
+    ch = await service.getCharacteristic(0xFFE1);
+    say('Connected. Tap Start listening.');
+  } catch (e) { say('Could not connect: ' + e.message); }
+};
+
+let listening = false, rec = null;
+
+function listen() {
+  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Rec) { listening = false; return say('Voice is not supported in this browser'); }
+  rec = new Rec();
+  rec.lang = 'en-IN';
+  rec.onresult = e => {
+    if (!listening) return;
+    const heard = e.results[0][0].transcript.toLowerCase();
+    const word = ['stop', 'left', 'right', 'forward', 'back'].find(w => heard.includes(w));
+    if (word) run(word);
+    say('Heard: ' + heard + (word ? ' -> ' + word : ' (not a command)') +
+        (ch ? '' : ' (robot not connected)'));
+  };
+  rec.onerror = e => {
+    if (e.error === 'no-speech' || e.error === 'aborted') return;
+    listening = false;
+    say('Voice error: ' + e.error);
+  };
+  // Start again after each command
+  rec.onend = () => { if (listening) setTimeout(() => { if (listening) listen(); }, 250); else $('talk').textContent = '2. Start listening'; };
+  rec.start();
+  $('talk').textContent = 'Listening...';
+}
+
+$('talk').onclick = () => { if (!listening) { listening = true; listen(); } };
+
+$('stop').onclick = () => {
+  listening = false;
+  if (rec) rec.abort();
+  run('stop');
+  say('Stopped. Tap Start listening to continue.');
+};
+</script>
+</body>
+</html>
