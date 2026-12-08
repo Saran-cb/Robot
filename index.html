@@ -13,7 +13,7 @@ button{width:100%;font-size:1.4rem;padding:18px;margin:8px 0;border:0;border-rad
 <body>
 <h2>Robot Voice Control</h2>
 <button id="connect">1. Connect robot</button>
-<button id="talk">2. Speak</button>
+<button id="talk">2. Start listening</button>
 <button id="stop">STOP</button>
 <p id="status">Not connected</p>
 <script>
@@ -21,7 +21,7 @@ const $ = id => document.getElementById(id);
 const say = text => $('status').textContent = text;
 // Direction values used by the Dabble gamepad
 const DIR = { stop: 0, forward: 1, back: 2, left: 4, right: 8 };
-const TIME = { forward: 2000, back: 2000, left: 500, right: 500 }; // milliseconds
+const TIME = { forward: 2000, back: 2000, left: 800, right: 800 }; // milliseconds
 let ch = null, timer = null, queue = Promise.resolve();
 
 function send(dir) {
@@ -46,27 +46,44 @@ $('connect').onclick = async () => {
     const server = await device.gatt.connect();
     const service = await server.getPrimaryService(0xFFE0);
     ch = await service.getCharacteristic(0xFFE1);
-    say('Connected. Tap Speak.');
+    say('Connected. Tap Start listening.');
   } catch (e) { say('Could not connect: ' + e.message); }
 };
 
-$('talk').onclick = () => {
+let listening = false, rec = null;
+
+function listen() {
   const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!Rec) return say('Voice is not supported in this browser');
-  const rec = new Rec();
+  if (!Rec) { listening = false; return say('Voice is not supported in this browser'); }
+  rec = new Rec();
   rec.lang = 'en-IN';
   rec.onresult = e => {
+    if (!listening) return;
     const heard = e.results[0][0].transcript.toLowerCase();
     const word = ['stop', 'left', 'right', 'forward', 'back'].find(w => heard.includes(w));
     if (word) run(word);
-    say('Heard: ' + heard + (ch ? '' : ' (robot not connected)'));
+    say('Heard: ' + heard + (word ? ' -> ' + word : ' (not a command)') +
+        (ch ? '' : ' (robot not connected)'));
   };
-  rec.onerror = e => say('Voice error: ' + e.error);
-  say('Listening...');
+  rec.onerror = e => {
+    if (e.error === 'no-speech' || e.error === 'aborted') return;
+    listening = false;
+    say('Voice error: ' + e.error);
+  };
+  // Start again after each command
+  rec.onend = () => { if (listening) setTimeout(() => { if (listening) listen(); }, 250); else $('talk').textContent = '2. Start listening'; };
   rec.start();
-};
+  $('talk').textContent = 'Listening...';
+}
 
-$('stop').onclick = () => run('stop');
+$('talk').onclick = () => { if (!listening) { listening = true; listen(); } };
+
+$('stop').onclick = () => {
+  listening = false;
+  if (rec) rec.abort();
+  run('stop');
+  say('Stopped. Tap Start listening to continue.');
+};
 </script>
 </body>
 </html>
