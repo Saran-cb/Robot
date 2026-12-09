@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Robot Voice Control</title>
+<style>
+body{font-family:sans-serif;max-width:420px;margin:auto;padding:16px;text-align:center}
+button{width:100%;font-size:1.3rem;padding:16px;margin:6px 0;border:0;border-radius:12px;background:#1d4ed8;color:#fff}
+#stop{background:#b91c1c}
+.g{background:#15803d}
+.row{display:flex;gap:8px}
+small{color:#555}
+</style>
+</head>
+<body>
+<h2>Robot Voice Control</h2>
+<button id="connect">1. Connect robot</button>
+<button id="talk">2. Start listening</button>
+<div class="row">
+  <button class="g" id="auto">Auto (circle)</button>
+  <button class="g" id="tri">Triangle</button>
+</div>
+<button id="stop">STOP / CANCEL</button>
+<p id="status">Not connected</p>
+<small>Say: forward, back, left, right, stop, cancel, auto or automatic, triangle</small>
+<script>
+const $ = id => document.getElementById(id);
+const say = t => $('status').textContent = t;
+
+// Dabble gamepad values
+const DIR = { forward: 1, back: 2, left: 4, right: 8 };
+const BTN = { triangle: 4, circle: 8, cross: 16 };
+const TIME = { forward: 2000, back: 2000, left: 800, right: 800 };
+
+let ch = null, timer = null, tick = null, queue = Promise.resolve();
+let state = { b: 0, d: 0 };
+
+function write(b, d) {
+  if (!ch) return;
+  const frame = new Uint8Array([0xFF, 0x01, 0x01, 0x01, 0x02, b, d, 0x00]);
+  queue = queue.then(() => ch.writeValueWithoutResponse(frame))
+               .catch(e => say('Send failed: ' + e.message));
+}
+
+// Keep sending the current state, like Dabble does while a button is held
+function setState(b, d) {
+  state = { b, d };
+  clearInterval(tick);
+  write(b, d);
+  if (b || d) tick = setInterval(() => write(state.b, state.d), 200);
+}
+
+function release() {
+  setState(0, 0);
+  write(0, 0);
+  setTimeout(() => write(0, 0), 120);
+}
+
+function run(word) {
+  clearTimeout(timer);
+  if (word === 'stop') {                 // cross cancels automatic modes
+    setState(BTN.cross, 0);
+    timer = setTimeout(release, 600);
+  } else if (word === 'auto') {
+    setState(BTN.circle, 0);             // stays on until cancel
+  } else if (word === 'triangle') {
+    setState(BTN.triangle, 0);           // stays on until cancel
+  } else {
+    setState(0, DIR[word]);
+    timer = setTimeout(release, TIME[word]);
+  }
+}
+
+function pick(heard) {
+  if (/stop|cancel|halt/.test(heard)) return 'stop';
+  if (/auto|avoid|circle/.test(heard)) return 'auto';
+  if (/triangle|ground/.test(heard)) return 'triangle';
+  if (/forward|ahead/.test(heard)) return 'forward';
+  if (/back|reverse/.test(heard)) return 'back';
+  if (/left/.test(heard)) return 'left';
+  if (/right/.test(heard)) return 'right';
+  return null;
+}
+
+$('connect').onclick = async () => {
+  if (!navigator.bluetooth) return say('Open this page in Chrome on Android');
+  try {
+    const device = await navigator.bluetooth.requestDevice({
+      acceptAllDevices: true, optionalServices: [0xFFE0] });
+    device.addEventListener('gattserverdisconnected', () => { ch = null; say('Disconnected'); });
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(0xFFE0);
+    ch = await service.getCharacteristic(0xFFE1);
+    say('Connected. Tap Start listening.');
+  } catch (e) { say('Could not connect: ' + e.message); }
+};
+
+let listening = false, rec = null;
+function listen() {
+  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Rec) { listening = false; return say('Voice is not supported in this browser'); }
+  rec = new Rec();
+  rec.lang = 'en-IN';
+  rec.onresult = e => {
+    const heard = e.results[0][0].transcript.toLowerCase();
+    const word = pick(heard);
+    if (word) run(word);
+    say('Heard: ' + heard + (word ? ' -> ' + word : ' (not a command)') +
+        (ch ? '' : ' (robot not connected)'));
+  };
+  rec.onerror = e => {
+    if (e.error === 'no-speech' || e.error === 'aborted') return;
+    listening = false; say('Voice error: ' + e.error);
+  };
+  rec.onend = () => {
+    if (listening) setTimeout(() => { if (listening) listen(); }, 250);
+    else $('talk').textContent = '2. Start listening';
+  };
+  rec.start();
+  $('talk').textContent = 'Listening... (tap to pause)';
+}
+$('talk').onclick = () => {
+  if (listening) { listening = false; if (rec) rec.abort(); say('Paused'); }
+  else { listening = true; listen(); }
+};
+$('auto').onclick = () => run('auto');
+$('tri').onclick = () => run('triangle');
+$('stop').onclick = () => run('stop');
+</script>
+</body>
+</html>
